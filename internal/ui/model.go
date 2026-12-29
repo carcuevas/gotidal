@@ -1995,6 +1995,9 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			_ = m.player.Pause()
 			// Read back the real state — see togglePlay in keys.go.
 			m.isPlaying = !m.player.IsPaused()
+			// The progress tick only publishes while playing, so a pause must be
+			// published here or MPRIS clients keep seeing "Playing".
+			m.pushState()
 		case mpris.CmdNext:
 			m.shufflePlayed = append(m.shufflePlayed, m.advanceBase())
 			next := m.nextIndex()
