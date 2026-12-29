@@ -65,6 +65,10 @@ Playback control. All methods are forwarded to the server's internal queue.
 `Get` and `GetAll` are implemented for both `org.mpris.MediaPlayer2` and
 `org.mpris.MediaPlayer2.Player`. `Set` returns `PropertyReadOnly`.
 
+`PropertiesChanged` is emitted when `PlaybackStatus` or `Metadata` changes, so
+desktop media widgets update without polling. `Metadata` includes
+`mpris:artUrl`, an HTTPS link to the album cover, when the album has one.
+
 ---
 
 ## Not implemented
@@ -73,8 +77,6 @@ The following optional MPRIS2 interfaces are not implemented:
 
 - `org.mpris.MediaPlayer2.TrackList`
 - `org.mpris.MediaPlayer2.Playlists`
-- `PropertiesChanged` D-Bus signal (status-bar widgets that poll `GetAll`
-  work; widgets that rely on signals will not auto-update)
 
 ---
 

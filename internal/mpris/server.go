@@ -6,7 +6,7 @@
 //
 //   - org.mpris.MediaPlayer2          (Identity, CanQuit, …)
 //   - org.mpris.MediaPlayer2.Player   (PlayPause, Next, Previous, Play, Pause, Stop)
-//   - org.freedesktop.DBus.Properties (Get, GetAll — required by playerctl)
+//   - org.freedesktop.DBus.Properties (Get, GetAll, PropertiesChanged)
 //   - io.gotidal.App                   (OpenURL, GetState — used by client instances)
 //
 // Commands are forwarded to the caller via the Commands channel.
@@ -85,6 +85,9 @@ const (
 	busName    = "org.mpris.MediaPlayer2.gotidal"
 	objectPath = "/org/mpris/MediaPlayer2"
 	appIface   = "io.gotidal.App"
+
+	playerIface = "org.mpris.MediaPlayer2.Player"
+	propsIface  = "org.freedesktop.DBus.Properties"
 )
 
 // Server is a running MPRIS2 D-Bus server. Stop it by cancelling the context
@@ -101,6 +104,11 @@ type Server struct {
 // ps.CurrentTrackJSON and ps.PlaylistJSON are JSON-encoded tidal.Track /
 // []tidal.Track. PlaybackStatus is derived from isPlaying and need not be set
 // by the caller.
+//
+// PropertiesChanged is emitted when the track or playback status differs from
+// the previous state. Desktop media widgets (e.g. GNOME Shell) cache properties
+// and rely on this signal instead of polling. SetState also runs on every
+// progress tick, so unchanged state must stay silent.
 func (s *Server) SetState(ps PlayerState, isPlaying bool) {
 	ps.PlaybackStatus = "Stopped"
 	if isPlaying {
@@ -108,7 +116,28 @@ func (s *Server) SetState(ps PlayerState, isPlaying bool) {
 	} else if ps.CurrentTrackJSON != "" {
 		ps.PlaybackStatus = "Paused"
 	}
-	s.state.set(ps)
+	prev := s.state.set(ps)
+	s.emitChanges(prev, ps)
+}
+
+// emitChanges announces the live Player properties that differ between prev
+// and cur. It is a no-op when nothing changed or there is no session bus.
+func (s *Server) emitChanges(prev, cur PlayerState) {
+	if s.conn == nil {
+		return
+	}
+	changed := map[string]dbus.Variant{}
+	if cur.PlaybackStatus != prev.PlaybackStatus {
+		changed["PlaybackStatus"] = dbus.MakeVariant(cur.PlaybackStatus)
+	}
+	if cur.CurrentTrackJSON != prev.CurrentTrackJSON {
+		changed["Metadata"] = dbus.MakeVariant(buildMetadata(cur.CurrentTrackJSON))
+	}
+	if len(changed) == 0 {
+		return
+	}
+	// Best-effort: a closed connection during shutdown must not affect playback.
+	_ = s.conn.Emit(objectPath, propsIface+".PropertiesChanged", playerIface, changed, []string{})
 }
 
 // sharedState holds the mutable player state shared between the D-Bus handler
@@ -118,10 +147,13 @@ type sharedState struct {
 	ps PlayerState
 }
 
-func (s *sharedState) set(ps PlayerState) {
+// set stores ps and returns the state it replaced.
+func (s *sharedState) set(ps PlayerState) PlayerState {
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	prev := s.ps
 	s.ps = ps
-	s.mu.Unlock()
+	return prev
 }
 
 func (s *sharedState) get() PlayerState {
@@ -445,6 +477,9 @@ func buildMetadata(trackJSON string) map[string]dbus.Variant {
 	meta["xesam:title"] = dbus.MakeVariant(t.Title)
 	meta["xesam:artist"] = dbus.MakeVariant([]string{t.Artist.Name})
 	meta["xesam:album"] = dbus.MakeVariant(t.Album.Title)
+	if art := tidal.CoverURL(t.Album.Cover, "640x640"); art != "" {
+		meta["mpris:artUrl"] = dbus.MakeVariant(art)
+	}
 	// MPRIS2 requires length in microseconds.
 	meta["mpris:length"] = dbus.MakeVariant(int64(t.Duration) * 1_000_000)
 	return meta
@@ -591,6 +626,11 @@ const introspectionXML = `<!DOCTYPE node PUBLIC
       <arg name="property_name"  type="s" direction="in"/>
       <arg name="value"          type="v" direction="in"/>
     </method>
+    <signal name="PropertiesChanged">
+      <arg name="interface_name"         type="s"/>
+      <arg name="changed_properties"     type="a{sv}"/>
+      <arg name="invalidated_properties" type="as"/>
+    </signal>
   </interface>
 
   <!-- ── org.freedesktop.DBus.Introspectable ───────────────────────── -->
